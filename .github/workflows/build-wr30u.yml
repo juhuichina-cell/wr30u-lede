@@ -20,7 +20,6 @@ on:
       - main
     paths:
       - '.github/workflows/build-wr30u.yml'
-      - 'wr30u.config'
   schedule:
     - cron: '0 18 * * 1'   # 不需要自动周更时删除这一段即可
 
@@ -105,6 +104,21 @@ jobs:
           git clone --depth 1 https://github.com/linkease/istore.git \
             package/custom/istore
 
+          # iStore 前端是预编译 SPA，语言由 LuCI 的 istore_vue_lang 翻译决定：
+          # 取不到该词条就退回 en，这就是商店界面一直是英文的原因。
+          # 这里补一个 zh-cn 翻译目录，luci.mk 会据此生成 luci-i18n-store-zh-cn，
+          # 把 istore_vue_lang 翻成 zh-cn，前端即加载 /luci-static/istore/i18n/zh-cn.json
+          mkdir -p package/custom/istore/luci/luci-app-store/po/zh-cn
+          cat > package/custom/istore/luci/luci-app-store/po/zh-cn/store.po <<'POEOF'
+          msgid ""
+          msgstr ""
+          "Content-Type: text/plain; charset=UTF-8\n"
+          "Content-Transfer-Encoding: 8bit\n"
+
+          msgid "istore_vue_lang"
+          msgstr "zh-cn"
+          POEOF
+
           # ---- 网络设置向导（sirpdboy/luci-app-netwizard，零依赖纯 LuCI 应用）
           # 注意：包本体在仓库的子目录 luci-app-netwizard/ 下，直接把仓库根
           #      clone 进 package/custom 会因为根目录没有 Makefile 而失效，
@@ -143,6 +157,8 @@ jobs:
           # 否则主题不会出现在 LuCI 的主题下拉里。
           uci set luci.themes.Maofan='/luci-static/maofan'
           uci set luci.main.mediaurlbase='/luci-static/maofan'
+          # LuCI 语言锁定为简体中文：iStore 的 vue_lang 依赖当前语言才有中文目录
+          uci set luci.main.lang='zh_cn'
           uci commit luci
           exit 0
           EOF
@@ -172,7 +188,7 @@ jobs:
           # =====================================================================
           # 小米路由器 WR30U  Lean's LEDE 种子配置 (seed config)
           # SoC: MediaTek MT7981B (Filogic 820) / NAND UBI
-          # 用法: cp wr30u.config .config && make defconfig
+          # 本配置由该工作流内嵌生成，仓库不再单独存放 wr30u.config
           # defconfig 会自动补齐所有依赖，此处只需勾选"目标设备 + 想要的应用"
           # =====================================================================
           
@@ -253,6 +269,7 @@ jobs:
           
           # ---- iStore 应用商店（linkease）------------------------------------
           CONFIG_PACKAGE_luci-app-store=y
+          CONFIG_PACKAGE_luci-i18n-store-zh-cn=y
           
           # ---- 显式移除 FTP 服务器插件（Lean 默认会带上 luci-app-vsftpd）-----
           # CONFIG_PACKAGE_luci-app-vsftpd is not set
@@ -283,7 +300,8 @@ jobs:
             CONFIG_PACKAGE_naiveproxy=y \
             CONFIG_PACKAGE_luci-app-openclash=y \
             CONFIG_PACKAGE_luci-app-vlmcsd=y \
-            CONFIG_PACKAGE_luci-app-store=y
+            CONFIG_PACKAGE_luci-app-store=y \
+            CONFIG_PACKAGE_luci-i18n-store-zh-cn=y
           do
             if grep -qx "$sym" .config; then
               echo "OK  $sym"
