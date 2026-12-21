@@ -113,7 +113,16 @@ jobs:
             /tmp/netwizard
           cp -r /tmp/netwizard/luci-app-netwizard package/custom/luci-app-netwizard
 
-      - name: Inject build-time defaults (LAN IP + argon theme)
+          # ---- 猫点饭主题（huladabang/luci-theme-maofan）----
+          # 上层仓库是合集，真正的包体在 packages/luci-theme-maofan 子目录；
+          # 该主题只支持 ucode 版 LuCI（23.05+），本构建的 luci 源是
+          # coolsnowwolf/luci 的 openwrt-25.12 分支，满足要求。
+          # 主题本身仅依赖 luci-base，不装 luci-app-maofan 仪表盘也能正常渲染。
+          git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git \
+            /tmp/maofan
+          cp -r /tmp/maofan/packages/luci-theme-maofan package/custom/luci-theme-maofan
+
+      - name: Inject build-time defaults (LAN IP + maofan theme)
         working-directory: lede
         run: |
           # files/ 目录会被构建系统直接并入固件 rootfs。
@@ -125,8 +134,12 @@ jobs:
           uci set network.lan.ipaddr='192.168.20.1'
           uci set network.lan.netmask='255.255.255.0'
           uci commit network
-          # 默认主题切到 argon
-          uci set luci.main.mediaurlbase='/luci-static/argon'
+          # 默认主题切到 maofan（猫点饭）。
+          # 该主题的 30-luci-theme-maofan 只在运行期 postinst 里注册，
+          # 打进固件时 postinst 因 IPKG_INSTROOT 直接退出，故这里补上注册，
+          # 否则主题不会出现在 LuCI 的主题下拉里。
+          uci set luci.themes.Maofan='/luci-static/maofan'
+          uci set luci.main.mediaurlbase='/luci-static/maofan'
           uci commit luci
           exit 0
           EOF
@@ -161,6 +174,7 @@ jobs:
             CONFIG_PACKAGE_luci=y \
             CONFIG_PACKAGE_luci-theme-argon=y \
             CONFIG_PACKAGE_luci-app-argon-config=y \
+            CONFIG_PACKAGE_luci-theme-maofan=y \
             CONFIG_PACKAGE_luci-app-netwizard=y \
             CONFIG_PACKAGE_luci-app-passwall=y \
             CONFIG_PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy=y \
