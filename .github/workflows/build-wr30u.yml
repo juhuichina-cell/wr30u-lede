@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -165,6 +165,40 @@ jobs:
           chmod +x files/etc/uci-defaults/99-wr30u-defaults
           ls -l files/etc/uci-defaults/
 
+      - name: Stage OpenClash Meta core into rootfs
+        working-directory: lede
+        run: |
+          # OpenClash 的 Meta(mihomo) 核心不通过 opkg 包提供，直接在构建期放进
+          # files/ 覆盖层，刷机后即位于 /etc/openclash/core/clash_meta。
+          # 不启用包的 CONFIG_LUCI_APP_OPENCLASH_INCLUDE_CORE：那个 Makefile 用
+          # curl -f 直连 raw.githubusercontent 下载核心，runner 到 raw 的链路一抖动
+          # curl 就返回 22，整个构建随之失败（最近一次失败即此）。这里改为
+          # 多镜像 + 重试 + 产物校验，失败点可控且日志明确。
+          mkdir -p files/etc/openclash/core
+          urls="
+          https://raw.githubusercontent.com/vernesong/OpenClash/core/master/meta/clash-linux-arm64.tar.gz
+          https://cdn.jsdelivr.net/gh/vernesong/OpenClash@core/master/meta/clash-linux-arm64.tar.gz
+          https://github.com/vernesong/OpenClash/raw/core/master/meta/clash-linux-arm64.tar.gz
+          "
+          got=0
+          for u in $urls; do
+            echo "try: $u"
+            if curl -fSL --connect-timeout 30 --retry 3 -o /tmp/core.tar.gz "$u"; then got=1; break; fi
+            echo "download failed, next mirror ..."
+          done
+          if [ "$got" != "1" ]; then
+            echo "::error::all mirrors failed to download OpenClash core"
+            exit 1
+          fi
+          tar -tzf /tmp/core.tar.gz | grep -qx clash || { echo "::error::core archive has no clash binary"; exit 1; }
+          tar -xzf /tmp/core.tar.gz -C /tmp clash
+          install -m 0755 /tmp/clash files/etc/openclash/core/clash_meta
+          sz=$(stat -c %s files/etc/openclash/core/clash_meta)
+          echo "core size: $sz"
+          if [ "$sz" -lt 8000000 ]; then echo "::error::core too small ($sz), likely truncated"; exit 1; fi
+          ls -l files/etc/openclash/core/
+          rm -f /tmp/core.tar.gz /tmp/clash
+
       - name: Update and install feeds
         working-directory: lede
         run: |
@@ -262,11 +296,9 @@ jobs:
           
           # ---- OpenClash（Clash.Meta 客户端，dev 分支，适配 nftables/新内核）--
           CONFIG_PACKAGE_luci-app-openclash=y
-          # OpenClash 内核随固件一起打包：构建期从 vernesong/OpenClash 的 core 仓库
-          # 下载 mihomo 的 linux-arm64 核心（约 13MB）装成 /etc/openclash/core/clash_meta。
-          # 不打包的话刷机后要联网从 GitHub 拿内核，国内直连多半失败，
-          # 内核缺失会连带导致"订阅失败"（配置校验要跑核心）与内核无法更新。
-          CONFIG_LUCI_APP_OPENCLASH_INCLUDE_CORE=y
+          # OpenClash 内核由工作流 Stage OpenClash Meta core 步骤下载后放进 files/，
+          # 这里不要开 INCLUDE_CORE（那个包内的 curl 下载一旦失败会让整个构建立即中止）
+          # CONFIG_LUCI_APP_OPENCLASH_INCLUDE_CORE is not set
           # OpenClash 的运行时依赖，显式绑定，避免被精简掉
           CONFIG_PACKAGE_curl=y
           CONFIG_PACKAGE_ca-bundle=y
@@ -315,7 +347,6 @@ jobs:
             CONFIG_PACKAGE_luci-app-passwall_INCLUDE_NaiveProxy=y \
             CONFIG_PACKAGE_naiveproxy=y \
             CONFIG_PACKAGE_luci-app-openclash=y \
-            CONFIG_LUCI_APP_OPENCLASH_INCLUDE_CORE=y \
             CONFIG_PACKAGE_ca-bundle=y \
             CONFIG_PACKAGE_kmod-tun=y \
             CONFIG_PACKAGE_luci-app-vlmcsd=y \
@@ -369,6 +400,14 @@ jobs:
           else
             echo "OK  no gn host package"
           fi
+
+          if [ -s files/etc/openclash/core/clash_meta ]; then
+            echo "OK  openclash core staged"
+          else
+            echo "::error::openclash core missing in files/etc/openclash/core/"
+            fail=1
+          fi
+
           exit $fail
 
       - name: Download sources (with retries)
@@ -456,3 +495,27 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
           compression-level: 0
+      - name: Publish firmware to GitHub Releases
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: wr30u-${{ github.run_number }}
+          name: "WR30U firmware #${{ github.run_number }}"
+          body: |
+            自动构建产物（Lean LEDE / MediaTek Filogic / Xiaomi WR30U）
+
+            - 源码提交：${{ github.sha }}
+            - 触发方式：${{ github.event_name }}
+            - 刷机后 LAN 地址：192.168.20.1
+
+            下载 `*-sysupgrade.bin` 直接刷入；`*.manifest` 是镜像内软件包清单，
+            可用于核对 Passwall / OpenClash 等组件是否真的进了固件。
+          files: |
+            firmware/*xiaomi_mi-router-wr30u*
+            firmware/*.manifest
+            firmware/sha256sums
+            firmware/wr30u-expanded.config
+          fail_on_unmatched_files: false
+          draft: false
+          prerelease: false
+          make_latest: true
